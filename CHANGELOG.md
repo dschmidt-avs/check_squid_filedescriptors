@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+
+- Long options `--config`, `--warning`, `--critical`, `--missing`, `--help` and
+  `--version`, each also usable as `--option=value`.
+- `include` directives in squid.conf are evaluated like Squid does it: a list
+  of files, wildcards, and nesting up to 16 levels. Relative paths are resolved
+  against the including file.
+- Self test extended to 35 cases.
+
 ## 1.1.0
 
 ### Fixed

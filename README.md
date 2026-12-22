@@ -62,13 +62,14 @@ would be useless.
 
 | Argument | Description | Default |
 |---|---|---|
-| `-f PATH` | Path to squid.conf | `/etc/squid/squid.conf` |
-| `-w PCT` | Warning threshold in percent | `80` |
-| `-c PCT` | Critical threshold in percent | `90` |
-| `-m STATE` | State if no Squid process runs: `unknown`, `warning`, `critical`, `ok` | `unknown` |
-| `-h` | Show help | – |
-| `-V` | Show version | – |
+| `-f`, `--config PATH` | Path to squid.conf | `/etc/squid/squid.conf` |
+| `-w`, `--warning PCT` | Warning threshold in percent | `80` |
+| `-c`, `--critical PCT` | Critical threshold in percent | `90` |
+| `-m`, `--missing STATE` | State if no Squid process runs: `unknown`, `warning`, `critical`, `ok` | `unknown` |
+| `-h`, `--help` | Show help | – |
+| `-V`, `--version` | Show version | – |
 
+Long options can also be written as `--option=value`.
 Environment variables: `SQUID_CONF`, `WARN_PCT`, `CRIT_PCT`, `MISSING_STATE`.
 `PROC_ROOT` and `FALLBACK_LIMIT` exist for the self test only.
 
@@ -144,9 +145,10 @@ check `check_squid_filedescriptors` in the *Create services* step.
 - **No running Squid process** results in `UNKNOWN` by default, so a Squid
   restart does not raise a false alarm. Use `-m critical` to force `CRITICAL`
   instead – only useful if there is no separate process check.
-- **`include` directives** in squid.conf are not evaluated. If
-  `max_filedescriptors` lives in an included file, priority 2 (soft limit)
-  applies. Point `-f` directly at that file if needed.
+- **`include` directives** in squid.conf are evaluated the way Squid does it: a
+  list of files, wildcards, and nesting up to 16 levels. Relative paths are
+  resolved against the including file. The last directive in the resulting
+  order wins.
 - **Containers:** if Squid runs in its own PID namespace (Docker/LXC), the agent
   does not see the process on the host and reports `UNKNOWN`. The check belongs
   inside the container then.
@@ -157,7 +159,7 @@ check `check_squid_filedescriptors` in the *Create services* step.
 ## Development
 
 ```bash
-./test_check_squid_filedescriptors.sh   # 26 cases, synthetic /proc, no root needed
+./test_check_squid_filedescriptors.sh   # 35 cases, synthetic /proc, no root needed
 shellcheck check_squid_filedescriptors.sh test_check_squid_filedescriptors.sh
 ```
 

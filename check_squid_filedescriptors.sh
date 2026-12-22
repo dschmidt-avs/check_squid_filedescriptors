@@ -18,14 +18,15 @@
 #      >= 80 %   ->  WARNING   (exit 1)
 #      >= 90 %   ->  CRITICAL  (exit 2)
 #
-#  The words "OK"/"WARNING"/"CRITICAL" are deliberately not printed: the state
-#  is set by openITCOCKPIT from the return code.
+#  The words "OK"/"WARNING"/"CRITICAL" are deliberately not part of the text:
+#  the monitoring agent reports the state to openITCOCKPIT from the return
+#  code, a prefix would only duplicate it in the web interface.
 #
 #  Data sources
-#    Limit : "max_filedescriptors" from squid.conf. If the directive is not
-#            set, the soft limit of the process applies (ulimit -n), read from
-#            /proc/<pid>/limits. Same for Squid 8, where the directive was
-#            removed.
+#    Limit : "max_filedescriptors" from squid.conf, following include
+#            directives. If the directive is not set, the soft limit of the
+#            process applies (ulimit -n), read from /proc/<pid>/limits. Same
+#            for Squid 8, where the directive was removed.
 #    Usage : number of entries in /proc/<pid>/fd of each Squid process. The
 #            limit is per process, so the busiest Squid process is evaluated
 #            (with "workers N" that is the fullest worker).
@@ -36,7 +37,7 @@
 set -u
 set -o pipefail
 
-VERSION="1.1.0"
+VERSION="1.2.0"
 PROGNAME="${0##*/}"
 
 STATE_OK=0
@@ -55,15 +56,17 @@ usage() {
     cat <<EOF
 ${PROGNAME} ${VERSION} - monitors the file descriptor usage of Squid
 
-Usage: ${PROGNAME} [-f squid.conf] [-w percent] [-c percent] [-m state] [-h] [-V]
+Usage: ${PROGNAME} [options]
 
-  -f PATH   Path to squid.conf              (default: ${SQUID_CONF})
-  -w PCT    Warning threshold in percent    (default: ${WARN_PCT})
-  -c PCT    Critical threshold in percent   (default: ${CRIT_PCT})
-  -m STATE  State if no Squid process runs:
-            unknown | warning | critical | ok (default: ${MISSING_STATE})
-  -h        Show this help
-  -V        Show version
+  -f, --config PATH    Path to squid.conf            (default: ${SQUID_CONF})
+  -w, --warning PCT    Warning threshold in percent  (default: ${WARN_PCT})
+  -c, --critical PCT   Critical threshold in percent (default: ${CRIT_PCT})
+  -m, --missing STATE  State if no Squid process runs:
+                       unknown | warning | critical | ok (default: ${MISSING_STATE})
+  -h, --help           Show this help
+  -V, --version        Show version
+
+Long options may also be written as --option=value.
 
 Environment variables: SQUID_CONF, WARN_PCT, CRIT_PCT, MISSING_STATE,
                       PROC_ROOT (tests only), FALLBACK_LIMIT
@@ -73,6 +76,18 @@ EOF
 }
 
 # --- Helpers -----------------------------------------------------------------
+
+# Print the plugin output and exit with the given state.
+# emit <return code> <text> [notes] [perfdata]
+emit() {
+    local rc="$1" text="$2" notes="${3:-}" perf="${4:-}" line
+    line="$text"
+    if [ -n "$notes" ] && [ -n "$perf" ]; then
+        line="${line} [${notes}] | ${perf}"
+    fi
+    printf '%s\n' "$line"
+    exit "$rc"
+}
 
 # State name -> return code
 state_from_name() {
@@ -115,12 +130,16 @@ percent_x10() {
     printf '%d.%d' $(( x / 10 )) $(( x % 10 ))
 }
 
-# Read the last active "max_filedescriptors <n>" line from squid.conf.
-# Comment lines (e.g. "#TAG: max_filedescriptors") are ignored. If several
-# directives are set, the last one wins - exactly like in Squid itself.
+# Read the effective "max_filedescriptors <n>" from squid.conf.
+# Comment lines (e.g. "#TAG: max_filedescriptors") are ignored and the last
+# directive wins - exactly like in Squid itself. include directives are
+# followed the way Squid does it: a list of files, wildcards, and nesting up to
+# 16 levels. Relative include paths are resolved against the including file.
 read_conf_limit() {
-    local conf="$1" line value=""
+    local conf="$1" depth="${2:-0}" line value="" inc f v dir
+    [ "$depth" -le 16 ] || return 1
     [ -r "$conf" ] || return 1
+    dir="$(dirname "$conf")"
     while IFS= read -r line || [ -n "$line" ]; do
         # Skip blank and comment lines
         case "$line" in
@@ -128,6 +147,21 @@ read_conf_limit() {
             *) continue ;;
         esac
         if [[ "$line" =~ ^[[:space:]]*# ]]; then
+            continue
+        fi
+        # include <file> [<file> ...] - quoting and wildcards are allowed
+        if [[ "$line" =~ ^[[:space:]]*include[[:space:]]+(.+)$ ]]; then
+            inc="${BASH_REMATCH[1]%%#*}"
+            inc="${inc//\"/}"
+            # shellcheck disable=SC2086  # word splitting and wildcards are intended
+            for f in $inc; do
+                case "$f" in
+                    /*) ;;
+                    *)  f="${dir}/${f}" ;;
+                esac
+                [ -r "$f" ] || continue
+                v="$(read_conf_limit "$f" $((depth + 1)))" && value="$v"
+            done
             continue
         fi
         # max_filedescriptors is the successor of the old max_filedesc
@@ -212,6 +246,40 @@ count_fds() {
 
 # --- Options -----------------------------------------------------------------
 
+# Translate long options into the short ones handled by getopts, so that
+# "-w80" and "-w 80" keep working next to "--warning=80".
+normalize_args() {
+    NORMALIZED=()
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --config|--warning|--critical|--missing)
+                if [ "$#" -lt 2 ]; then
+                    printf 'UNKNOWN - option %s requires an argument\n' "$1" >&2
+                    exit "$STATE_UNKNOWN"
+                fi
+                case "$1" in
+                    --config)   NORMALIZED+=(-f "$2") ;;
+                    --warning)  NORMALIZED+=(-w "$2") ;;
+                    --critical) NORMALIZED+=(-c "$2") ;;
+                    --missing)  NORMALIZED+=(-m "$2") ;;
+                esac
+                shift 2
+                ;;
+            --config=*)    NORMALIZED+=(-f "${1#*=}"); shift ;;
+            --warning=*)   NORMALIZED+=(-w "${1#*=}"); shift ;;
+            --critical=*)  NORMALIZED+=(-c "${1#*=}"); shift ;;
+            --missing=*)   NORMALIZED+=(-m "${1#*=}"); shift ;;
+            --help)            NORMALIZED+=(-h); shift ;;
+            --version)         NORMALIZED+=(-V); shift ;;
+            --)                NORMALIZED+=("$@"); break ;;
+            *)                 NORMALIZED+=("$1"); shift ;;
+        esac
+    done
+}
+
+normalize_args "$@"
+set -- "${NORMALIZED[@]}"
+
 while getopts ":f:w:c:m:hV" opt; do
     case "$opt" in
         f) SQUID_CONF="$OPTARG" ;;
@@ -220,25 +288,22 @@ while getopts ":f:w:c:m:hV" opt; do
         m) MISSING_STATE="$OPTARG" ;;
         h) usage; exit "$STATE_OK" ;;
         V) printf '%s %s\n' "$PROGNAME" "$VERSION"; exit "$STATE_OK" ;;
-        \?) printf 'UNKNOWN - unknown option: -%s\n' "$OPTARG"; usage >&2; exit "$STATE_UNKNOWN" ;;
-        :)  printf 'UNKNOWN - option -%s requires an argument\n' "$OPTARG"; usage >&2; exit "$STATE_UNKNOWN" ;;
+        \?) printf 'UNKNOWN - unknown option: -%s\n' "$OPTARG" >&2; usage >&2; exit "$STATE_UNKNOWN" ;;
+        :)  printf 'UNKNOWN - option -%s requires an argument\n' "$OPTARG" >&2; usage >&2; exit "$STATE_UNKNOWN" ;;
     esac
 done
 shift $((OPTIND - 1))
 
 if ! is_percent "$WARN_PCT" || ! is_percent "$CRIT_PCT"; then
-    printf 'UNKNOWN - thresholds have to be integers from 1 to 100 (w=%s c=%s)\n' "$WARN_PCT" "$CRIT_PCT"
-    exit "$STATE_UNKNOWN"
+    emit "$STATE_UNKNOWN" "thresholds have to be integers from 1 to 100 (w=${WARN_PCT} c=${CRIT_PCT})"
 fi
 if [ "$WARN_PCT" -ge "$CRIT_PCT" ]; then
-    printf 'UNKNOWN - warning threshold (%s%%) has to be lower than critical threshold (%s%%)\n' "$WARN_PCT" "$CRIT_PCT"
-    exit "$STATE_UNKNOWN"
+    emit "$STATE_UNKNOWN" "warning threshold (${WARN_PCT}%) has to be lower than critical threshold (${CRIT_PCT}%)"
 fi
 WARN_PCT="$(normalize_percent "$WARN_PCT")"
 CRIT_PCT="$(normalize_percent "$CRIT_PCT")"
 MISSING_RC="$(state_from_name "$MISSING_STATE")" || {
-    printf 'UNKNOWN - invalid value for -m/--missing: %s (allowed: unknown, warning, critical, ok)\n' "$MISSING_STATE"
-    exit "$STATE_UNKNOWN"
+    emit "$STATE_UNKNOWN" "invalid value for -m/--missing: ${MISSING_STATE} (allowed: unknown, warning, critical, ok)"
 }
 
 # --- Configured limit --------------------------------------------------------
@@ -260,8 +325,7 @@ while IFS= read -r _line; do
 done < <(find_squid_pids)
 
 if [ "${#pids[@]}" -eq 0 ]; then
-    printf 'Squid file descriptors: no running Squid process found (process name "squid") [squid.conf: %s]\n' "$SQUID_CONF"
-    exit "$MISSING_RC"
+    emit "$MISSING_RC" "Squid file descriptors: no running Squid process found (process name \"squid\") [squid.conf: ${SQUID_CONF}]"
 fi
 
 worst_used=-1
@@ -295,12 +359,9 @@ done
 
 if [ "$counted" -eq 0 ]; then
     if [ "$denied" -gt 0 ]; then
-        printf 'Squid file descriptors: no permission to read %s/<pid>/fd (%d Squid process(es) found) - the check has to run as root\n' \
-            "$PROC_ROOT" "${#pids[@]}"
-    else
-        printf 'Squid file descriptors: all %d Squid process(es) vanished while the check was running\n' "$vanished"
+        emit "$STATE_UNKNOWN" "Squid file descriptors: no permission to read ${PROC_ROOT}/<pid>/fd (${#pids[@]} Squid process(es) found) - the check has to run as root"
     fi
-    exit "$STATE_UNKNOWN"
+    emit "$STATE_UNKNOWN" "Squid file descriptors: all ${vanished} Squid process(es) vanished while the check was running"
 fi
 [ "$worst_used" -lt 0 ] && worst_used=0
 
@@ -362,5 +423,4 @@ perf="${perf} fds_pct=${pct};${WARN_PCT};${CRIT_PCT};0;100"
 perf="${perf} fds_sum=${total}"
 perf="${perf} procs=${#pids[@]}"
 
-printf '%s [%s] | %s\n' "$text" "$notes" "$perf"
-exit "$rc"
+emit "$rc" "$text" "$notes" "$perf"

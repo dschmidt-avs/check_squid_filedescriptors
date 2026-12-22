@@ -51,7 +51,7 @@ make_conf() {
 }
 
 reset_env() {
-    rm -rf "$TMP/proc" "$TMP/squid.conf"
+    rm -rf "$TMP/proc" "$TMP/squid.conf" "$TMP/conf.d"
     mkdir -p "$TMP/proc"
 }
 
@@ -244,6 +244,54 @@ reset_env
 make_proc 4711 squid 100 4096
 make_conf "max_filedescriptors 1000"
 check_case "perfdata is written" 0 "| fds_used=100;800;900;0;1000"
+
+echo
+echo "=== Long options ==="
+
+reset_env
+make_proc 4711 squid 550 4096
+make_conf "max_filedescriptors 1000"
+check_case "--warning/--critical with a space" 1 "warning threshold 50% (500) reached" --warning 50 --critical 60
+check_case "--warning=50 --critical=60" 1 "warning threshold 50% (500) reached" --warning=50 --critical=60
+check_case "--config" 0 "/1000 used" --config "$TMP/squid.conf"
+
+reset_env
+make_conf "max_filedescriptors 1000"
+check_case "--missing critical" 2 "no running Squid process found" --missing critical
+
+echo
+echo "=== include directives ==="
+
+# directive from an included file
+reset_env
+mkdir -p "$TMP/conf.d"
+printf 'max_filedescriptors 1000\n' > "$TMP/conf.d/10-fd.conf"
+make_proc 4711 squid 100 4096
+make_conf "include $TMP/conf.d/*.conf"
+check_case "directive from an included file" 0 "/1000 used"
+
+# a later directive in the main file wins over the include
+make_conf "include $TMP/conf.d/*.conf" "max_filedescriptors 2000"
+check_case "directive after the include wins" 0 "/2000 used"
+
+# nested include, relative to the including file
+mkdir -p "$TMP/conf.d/nested"
+printf 'include nested/20-fd.conf\n' > "$TMP/conf.d/10-fd.conf"
+printf 'max_filedescriptors 3000\n' > "$TMP/conf.d/nested/20-fd.conf"
+make_conf "include $TMP/conf.d/10-fd.conf"
+check_case "nested include resolved relative to the including file" 0 "/3000 used"
+
+# several files on one include line: the last one wins
+make_proc 4711 squid 100 6000
+printf 'max_filedescriptors 4000\n' > "$TMP/conf.d/10-fd.conf"
+printf 'max_filedescriptors 5000\n' > "$TMP/conf.d/30-fd.conf"
+make_conf "include $TMP/conf.d/10-fd.conf $TMP/conf.d/30-fd.conf"
+check_case "list of includes, last one wins" 0 "/5000 used"
+
+# a commented out include is ignored -> soft limit
+make_proc 4711 squid 850 1000
+make_conf "# include $TMP/conf.d/30-fd.conf"
+check_case "commented include ignored -> soft limit" 1 "OS soft limit (ulimit -n)"
 
 echo
 echo "=== Vanished processes ==="
