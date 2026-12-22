@@ -1,14 +1,14 @@
 ; =============================================================================
-;  Custom Check: Squid Dateideskriptoren
+;  Custom check: Squid file descriptors
 ;
-;  Diese Sektion in die Datei /etc/openitcockpit-agent/customchecks.ini
-;  uebernehmen und den Agent neu starten:
+;  Add this section to /etc/openitcockpit-agent/customchecks.ini and restart
+;  the agent:
 ;
 ;      systemctl restart openitcockpit-agent
 ;
-;  Danach im Webinterface unter
+;  Then select the check in the web interface under
 ;      openITCOCKPIT Agent -> Agents Overview -> Pull / Push -> Edit
-;  den Check beim Schritt "Create services" auswaehlen.
+;  in the "Create services" step.
 ; =============================================================================
 
 [check_squid_filedescriptors]
@@ -17,9 +17,9 @@
   timeout = 10
   enabled = true
 
-; --- Varianten (nur eine Sektion mit gleichem Namen ist erlaubt) -------------
+; --- Variants (only one section with the same name is allowed) ---------------
 ;
-; Abweichende Schwellen (hier 75 % / 85 %) direkt als Argumente:
+; Different thresholds (here 75 % / 85 %) as arguments:
 ;
 ; [check_squid_filedescriptors]
 ;   command = /usr/local/bin/check_squid_filedescriptors.sh -w 75 -c 85
@@ -27,8 +27,8 @@
 ;   timeout = 10
 ;   enabled = true
 ;
-; Andere squid.conf (z. B. zweite Squid-Instanz) und CRITICAL statt UNKNOWN,
-; wenn gar kein Squid-Prozess laeuft:
+; Another squid.conf (e.g. a second Squid instance) and CRITICAL instead of
+; UNKNOWN when no Squid process is running at all:
 ;
 ; [check_squid_filedescriptors]
 ;   command = /usr/local/bin/check_squid_filedescriptors.sh -f /etc/squid/other/squid.conf -m critical

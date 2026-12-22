@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint both scripts
+        run: |
+          shellcheck -S style \
+            check_squid_filedescriptors.sh \
+            test_check_squid_filedescriptors.sh
+
+  self-test:
+    name: Self test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the self test
+        run: ./test_check_squid_filedescriptors.sh

@@ -2,38 +2,41 @@
 # =============================================================================
 #  check_squid_filedescriptors.sh
 #
-#  Monitoring-Plugin (Monitoring Plugins Development Guidelines) fuer den
-#  openITCOCKPIT Monitoring Agent als Custom Check.
+#  Copyright (C) 2015-2025  it-novum GmbH
+#  Copyright (C) 2025-today AVENDIS GmbH
 #
-#  Ueberwacht die Anzahl der aktuell belegten Dateideskriptoren (File
-#  Descriptors) der Squid-Prozesse gegen das konfigurierte Maximum:
+#  This file is licensed under the terms of the openITCOCKPIT Enterprise
+#  Edition license agreement. The license agreement and license key were
+#  sent with the order confirmation.
+#
+#  Custom check for the openITCOCKPIT monitoring agent. It monitors the file
+#  descriptors currently held by the Squid processes against the configured
+#  maximum:
 #
 #      max_filedescriptors <n>   in   /etc/squid/squid.conf   ==   100 %
 #
-#      >= 80 %   ->  WARNING   (Exit 1)
-#      >= 90 %   ->  CRITICAL  (Exit 2)
+#      >= 80 %   ->  WARNING   (exit 1)
+#      >= 90 %   ->  CRITICAL  (exit 2)
 #
-#  Der Text "OK"/"WARNING"/"CRITICAL" wird bewusst NICHT ausgegeben - der
-#  Zustand wird von openITCOCKPIT anhand des Return-Codes gesetzt.
+#  The words "OK"/"WARNING"/"CRITICAL" are deliberately not printed: the state
+#  is set by openITCOCKPIT from the return code.
 #
-#  Messquellen
-#    Limit    : "max_filedescriptors" aus der squid.conf.
-#               Ist die Direktive nicht gesetzt, gilt laut Squid-Dokumentation
-#               das Soft-Limit des Prozesses (ulimit -n); dieses wird aus
-#               /proc/<pid>/limits gelesen. Ebenso ab Squid 8, wo die
-#               Direktive entfernt wurde.
-#    Belegung : Anzahl der Eintraege in /proc/<pid>/fd des jeweiligen
-#               Squid-Prozesses. Das Limit gilt pro Prozess, deshalb wird der
-#               am staerksten belegte Squid-Prozess bewertet (bei "workers N"
-#               also der vollste Worker).
+#  Data sources
+#    Limit : "max_filedescriptors" from squid.conf. If the directive is not
+#            set, the soft limit of the process applies (ulimit -n), read from
+#            /proc/<pid>/limits. Same for Squid 8, where the directive was
+#            removed.
+#    Usage : number of entries in /proc/<pid>/fd of each Squid process. The
+#            limit is per process, so the busiest Squid process is evaluated
+#            (with "workers N" that is the fullest worker).
 #
-#  Exit-Codes: 0 = OK | 1 = WARNING | 2 = CRITICAL | 3 = UNKNOWN
+#  Exit codes: 0 = OK | 1 = WARNING | 2 = CRITICAL | 3 = UNKNOWN
 # =============================================================================
 
 set -u
 set -o pipefail
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 PROGNAME="${0##*/}"
 
 STATE_OK=0
@@ -50,28 +53,28 @@ FALLBACK_LIMIT="${FALLBACK_LIMIT:-1024}"
 
 usage() {
     cat <<EOF
-${PROGNAME} ${VERSION} - ueberwacht die Dateideskriptor-Auslastung von Squid
+${PROGNAME} ${VERSION} - monitors the file descriptor usage of Squid
 
-Aufruf: ${PROGNAME} [-f squid.conf] [-w prozent] [-c prozent] [-m zustand] [-h] [-V]
+Usage: ${PROGNAME} [-f squid.conf] [-w percent] [-c percent] [-m state] [-h] [-V]
 
-  -f PFAD   Pfad zur squid.conf              (Standard: ${SQUID_CONF})
-  -w PROZ   Warning-Schwelle in Prozent      (Standard: ${WARN_PCT})
-  -c PROZ   Critical-Schwelle in Prozent     (Standard: ${CRIT_PCT})
-  -m ZUST   Zustand, wenn kein Squid-Prozess laeuft:
-            unknown | warning | critical | ok (Standard: ${MISSING_STATE})
-  -h        Diese Hilfe
-  -V        Version ausgeben
+  -f PATH   Path to squid.conf              (default: ${SQUID_CONF})
+  -w PCT    Warning threshold in percent    (default: ${WARN_PCT})
+  -c PCT    Critical threshold in percent   (default: ${CRIT_PCT})
+  -m STATE  State if no Squid process runs:
+            unknown | warning | critical | ok (default: ${MISSING_STATE})
+  -h        Show this help
+  -V        Show version
 
-Umgebungsvariablen: SQUID_CONF, WARN_PCT, CRIT_PCT, MISSING_STATE,
-                    PROC_ROOT (nur fuer Tests), FALLBACK_LIMIT
+Environment variables: SQUID_CONF, WARN_PCT, CRIT_PCT, MISSING_STATE,
+                      PROC_ROOT (tests only), FALLBACK_LIMIT
 
-Exit-Codes: 0 = OK, 1 = WARNING, 2 = CRITICAL, 3 = UNKNOWN
+Exit codes: 0 = OK, 1 = WARNING, 2 = CRITICAL, 3 = UNKNOWN
 EOF
 }
 
-# --- Hilfsfunktionen ---------------------------------------------------------
+# --- Helpers -----------------------------------------------------------------
 
-# Zustandsname -> Return-Code
+# State name -> return code
 state_from_name() {
     case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
         ok)            printf '0' ;;
@@ -82,7 +85,7 @@ state_from_name() {
     esac
 }
 
-# Ganzzahl 1..100?
+# Integer 1..100?
 is_percent() {
     case "$1" in
         ''|*[!0-9]*) return 1 ;;
@@ -90,12 +93,18 @@ is_percent() {
     [ "$1" -ge 1 ] && [ "$1" -le 100 ]
 }
 
-# Schwellenwert = kleinster ganzzahliger Wert >= pct % von limit (aufgerundet)
+# Strip leading zeros. Bash arithmetic reads "080" as an invalid octal number,
+# which would silently drop the threshold and leave the perfdata empty.
+normalize_percent() {
+    printf '%d' $((10#$1))
+}
+
+# Threshold = smallest integer >= pct % of limit (rounded up)
 threshold() {
     printf '%d' $(( ($1 * $2 + 99) / 100 ))
 }
 
-# Prozentwert mit einer Nachkommastelle, rein ganzzahlig berechnet
+# Percentage with one decimal, calculated with integers only
 percent_x10() {
     local used="$1" limit="$2" x
     if [ "$limit" -le 0 ]; then
@@ -106,14 +115,14 @@ percent_x10() {
     printf '%d.%d' $(( x / 10 )) $(( x % 10 ))
 }
 
-# Letzten aktiven "max_filedescriptors <n>"-Eintrag aus der squid.conf lesen.
-# Kommentarzeilen (z. B. "#TAG: max_filedescriptors") werden ignoriert.
-# Sind mehrere Direktiven gesetzt, gewinnt die letzte - genau wie bei Squid.
+# Read the last active "max_filedescriptors <n>" line from squid.conf.
+# Comment lines (e.g. "#TAG: max_filedescriptors") are ignored. If several
+# directives are set, the last one wins - exactly like in Squid itself.
 read_conf_limit() {
     local conf="$1" line value=""
     [ -r "$conf" ] || return 1
     while IFS= read -r line || [ -n "$line" ]; do
-        # Kommentarzeile oder Leerzeile -> ueberspringen
+        # Skip blank and comment lines
         case "$line" in
             *[![:space:]]*) ;;
             *) continue ;;
@@ -121,7 +130,7 @@ read_conf_limit() {
         if [[ "$line" =~ ^[[:space:]]*# ]]; then
             continue
         fi
-        # max_filedescriptors ist der Nachfolger der alten Direktive max_filedesc
+        # max_filedescriptors is the successor of the old max_filedesc
         if [[ "$line" =~ ^[[:space:]]*(max_filedescriptors|max_filedesc)[[:space:]]+([0-9]+) ]]; then
             value="${BASH_REMATCH[2]}"
         fi
@@ -130,7 +139,7 @@ read_conf_limit() {
     printf '%s' "$value"
 }
 
-# "squid", "squid-1", "(squid-2)", "squid: worker" -> echte Squid-Prozesse
+# "squid", "squid-1", "(squid-2)", "squid: worker" -> real Squid processes
 is_squid_name() {
     case "$1" in
         squid|squid[-_:]*) return 0 ;;
@@ -138,20 +147,23 @@ is_squid_name() {
     esac
 }
 
-# Hinweis: bewusst nur Bash-Builtins (read/Parameter-Expansion) statt cat/head/tr
-# - sonst entstehen beim Scannen aller PIDs mehrere Forks pro Prozess.
+# Note: only bash builtins (read/parameter expansion) instead of cat/head/tr,
+# otherwise scanning all PIDs would fork several times per process.
+# The redirections are wrapped in a group: a process that exits between scan
+# and read would otherwise print "No such file or directory" to stderr, and
+# stderr ends up in the plugin output of the agent.
 is_squid_pid() {
     local pid="$1" name=""
-    read -r name < "${PROC_ROOT}/${pid}/comm" 2>/dev/null || true
+    { read -r name < "${PROC_ROOT}/${pid}/comm"; } 2>/dev/null || true
     name="${name##*/}"
     name="${name#(}"
     name="${name%)}"
     if [ -n "$name" ] && is_squid_name "$name"; then
         return 0
     fi
-    # Fallback: Squid setzt seinen Prozess-Titel um (argv[0])
+    # Fallback: Squid rewrites its process title (argv[0])
     name=""
-    IFS= read -r -d '' name < "${PROC_ROOT}/${pid}/cmdline" 2>/dev/null || true
+    { IFS= read -r -d '' name < "${PROC_ROOT}/${pid}/cmdline"; } 2>/dev/null || true
     name="${name##*/}"
     name="${name#(}"
     name="${name%)}"
@@ -174,7 +186,7 @@ find_squid_pids() {
     done
 }
 
-# Soft-Limit "Max open files" des Prozesses
+# Soft limit "Max open files" of the process
 read_soft_limit() {
     local f="${PROC_ROOT}/$1/limits" v
     [ -r "$f" ] || return 1
@@ -185,8 +197,8 @@ read_soft_limit() {
     printf '%s' "$v"
 }
 
-# Anzahl offener Dateideskriptoren des Prozesses
-#   0 = ok, 1 = Verzeichnis fehlt, 2 = keine Leserechte
+# Number of open file descriptors of a process
+#   0 = ok, 1 = fd directory is gone, 2 = no read permission
 count_fds() {
     local dir="${PROC_ROOT}/$1/fd"
     local -a entries=()
@@ -198,7 +210,7 @@ count_fds() {
     printf '%s' "${#entries[@]}"
 }
 
-# --- Optionen ----------------------------------------------------------------
+# --- Options -----------------------------------------------------------------
 
 while getopts ":f:w:c:m:hV" opt; do
     case "$opt" in
@@ -208,37 +220,39 @@ while getopts ":f:w:c:m:hV" opt; do
         m) MISSING_STATE="$OPTARG" ;;
         h) usage; exit "$STATE_OK" ;;
         V) printf '%s %s\n' "$PROGNAME" "$VERSION"; exit "$STATE_OK" ;;
-        \?) printf 'UNKNOWN - unbekannte Option: -%s\n' "$OPTARG"; usage >&2; exit "$STATE_UNKNOWN" ;;
-        :)  printf 'UNKNOWN - Option -%s benoetigt ein Argument\n' "$OPTARG"; usage >&2; exit "$STATE_UNKNOWN" ;;
+        \?) printf 'UNKNOWN - unknown option: -%s\n' "$OPTARG"; usage >&2; exit "$STATE_UNKNOWN" ;;
+        :)  printf 'UNKNOWN - option -%s requires an argument\n' "$OPTARG"; usage >&2; exit "$STATE_UNKNOWN" ;;
     esac
 done
 shift $((OPTIND - 1))
 
 if ! is_percent "$WARN_PCT" || ! is_percent "$CRIT_PCT"; then
-    printf 'UNKNOWN - Schwellen muessen ganze Zahlen von 1 bis 100 sein (w=%s c=%s)\n' "$WARN_PCT" "$CRIT_PCT"
+    printf 'UNKNOWN - thresholds have to be integers from 1 to 100 (w=%s c=%s)\n' "$WARN_PCT" "$CRIT_PCT"
     exit "$STATE_UNKNOWN"
 fi
 if [ "$WARN_PCT" -ge "$CRIT_PCT" ]; then
-    printf 'UNKNOWN - Warning-Schwelle (%s%%) muss kleiner als Critical-Schwelle (%s%%) sein\n' "$WARN_PCT" "$CRIT_PCT"
+    printf 'UNKNOWN - warning threshold (%s%%) has to be lower than critical threshold (%s%%)\n' "$WARN_PCT" "$CRIT_PCT"
     exit "$STATE_UNKNOWN"
 fi
+WARN_PCT="$(normalize_percent "$WARN_PCT")"
+CRIT_PCT="$(normalize_percent "$CRIT_PCT")"
 MISSING_RC="$(state_from_name "$MISSING_STATE")" || {
-    printf 'UNKNOWN - ungueltiger Wert fuer -m/--missing: %s (erlaubt: unknown, warning, critical, ok)\n' "$MISSING_STATE"
+    printf 'UNKNOWN - invalid value for -m/--missing: %s (allowed: unknown, warning, critical, ok)\n' "$MISSING_STATE"
     exit "$STATE_UNKNOWN"
 }
 
-# --- Konfiguriertes Limit ----------------------------------------------------
+# --- Configured limit --------------------------------------------------------
 
 conf_limit=""
 if [ -r "$SQUID_CONF" ]; then
     conf_limit="$(read_conf_limit "$SQUID_CONF")" || conf_limit=""
 fi
-# "max_filedescriptors 0" bedeutet bei Squid "OS-Limit verwenden"
+# "max_filedescriptors 0" means "use the OS limit" in Squid
 case "$conf_limit" in
     ''|0) conf_limit="" ;;
 esac
 
-# --- Squid-Prozesse einlesen -------------------------------------------------
+# --- Read Squid processes ----------------------------------------------------
 
 pids=()
 while IFS= read -r _line; do
@@ -246,7 +260,7 @@ while IFS= read -r _line; do
 done < <(find_squid_pids)
 
 if [ "${#pids[@]}" -eq 0 ]; then
-    printf 'Squid Filedeskriptoren: kein laufender Squid-Prozess gefunden (Prozessname "squid") [squid.conf: %s]\n' "$SQUID_CONF"
+    printf 'Squid file descriptors: no running Squid process found (process name "squid") [squid.conf: %s]\n' "$SQUID_CONF"
     exit "$MISSING_RC"
 fi
 
@@ -256,12 +270,18 @@ worst_soft=""
 total=0
 counted=0
 denied=0
+vanished=0
 
 for pid in "${pids[@]}"; do
     used="$(count_fds "$pid")"
     rc=$?
-    if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -eq 2 ]; then
         denied=$((denied + 1))
+        continue
+    fi
+    if [ "$rc" -ne 0 ]; then
+        # The process was gone between scan and evaluation - not an error.
+        vanished=$((vanished + 1))
         continue
     fi
     counted=$((counted + 1))
@@ -274,32 +294,36 @@ for pid in "${pids[@]}"; do
 done
 
 if [ "$counted" -eq 0 ]; then
-    printf 'Squid Filedeskriptoren: keine Leserechte auf %s/<pid>/fd (%d Squid-Prozess(e) gefunden) - der Check muss als root laufen\n' \
-        "$PROC_ROOT" "${#pids[@]}"
+    if [ "$denied" -gt 0 ]; then
+        printf 'Squid file descriptors: no permission to read %s/<pid>/fd (%d Squid process(es) found) - the check has to run as root\n' \
+            "$PROC_ROOT" "${#pids[@]}"
+    else
+        printf 'Squid file descriptors: all %d Squid process(es) vanished while the check was running\n' "$vanished"
+    fi
     exit "$STATE_UNKNOWN"
 fi
 [ "$worst_used" -lt 0 ] && worst_used=0
 
-# --- Wirksames Limit bestimmen ----------------------------------------------
-# 1. max_filedescriptors aus der squid.conf  (= 100 %, wie gefordert)
-# 2. sonst Soft-Limit des Prozesses (Squid-Standard, wenn nichts gesetzt ist)
-# 3. sonst Fallback
+# --- Determine the effective limit -------------------------------------------
+# 1. max_filedescriptors from squid.conf  (= 100 %, as required)
+# 2. otherwise the soft limit of the process (Squid default if nothing is set)
+# 3. otherwise the fallback
 
 if [ -n "$conf_limit" ]; then
     limit="$conf_limit"
     limit_src="squid.conf: max_filedescriptors ${conf_limit}"
 elif [ -n "$worst_soft" ]; then
     limit="$worst_soft"
-    limit_src="OS-Soft-Limit (ulimit -n), Direktive nicht gesetzt"
+    limit_src="OS soft limit (ulimit -n), directive not set"
 else
     limit="$FALLBACK_LIMIT"
-    limit_src="Fallback (Limit nicht ermittelbar)"
+    limit_src="fallback (limit could not be determined)"
 fi
 
 mismatch=""
 if [ -n "$conf_limit" ] && [ -n "$worst_soft" ] && [ "$worst_soft" -lt "$conf_limit" ]; then
     limit="$worst_soft"
-    mismatch="squid.conf fordert ${conf_limit}, der Prozess laeuft aber nur mit Soft-Limit ${worst_soft} - wirksames Limit ${worst_soft} verwendet"
+    mismatch="squid.conf requests ${conf_limit}, but the process only runs with soft limit ${worst_soft} - effective limit ${worst_soft} used"
 fi
 
 warn="$(threshold "$limit" "$WARN_PCT")"
@@ -317,20 +341,21 @@ else
     rc="$STATE_OK"
 fi
 
-# --- Ausgabe ----------------------------------------------------------------
+# --- Output ------------------------------------------------------------------
 
-text="Squid Filedeskriptoren: ${worst_used}/${limit} belegt (${pct}%)"
+text="Squid file descriptors: ${worst_used}/${limit} used (${pct}%)"
 case "$rc" in
-    "$STATE_CRITICAL") text="${text} - kritische Schwelle ${CRIT_PCT}% (${crit}) erreicht" ;;
-    "$STATE_WARNING")  text="${text} - Warnschwelle ${WARN_PCT}% (${warn}) erreicht" ;;
-    *)                 text="${text} - Warnung ab ${warn} (${WARN_PCT}%), Critical ab ${crit} (${CRIT_PCT}%)" ;;
+    "$STATE_CRITICAL") text="${text} - critical threshold ${CRIT_PCT}% (${crit}) reached" ;;
+    "$STATE_WARNING")  text="${text} - warning threshold ${WARN_PCT}% (${warn}) reached" ;;
+    *)                 text="${text} - warning at ${warn} (${WARN_PCT}%), critical at ${crit} (${CRIT_PCT}%)" ;;
 esac
 
 notes="Limit: ${limit_src}"
 [ -n "$worst_pid" ] && notes="${notes}, PID ${worst_pid}"
-[ "${#pids[@]}" -gt 1 ] && notes="${notes}, ${#pids[@]} Prozesse"
+[ "${#pids[@]}" -gt 1 ] && notes="${notes}, ${#pids[@]} processes"
 [ -n "$mismatch" ] && notes="${notes}; ${mismatch}"
-[ "$denied" -gt 0 ] && notes="${notes}; ${denied} Prozess(e) nicht lesbar"
+[ "$denied" -gt 0 ] && notes="${notes}; ${denied} process(es) not readable"
+[ "$vanished" -gt 0 ] && notes="${notes}; ${vanished} process(es) vanished"
 
 perf="fds_used=${worst_used};${warn};${crit};0;${limit}"
 perf="${perf} fds_pct=${pct};${WARN_PCT};${CRIT_PCT};0;100"
